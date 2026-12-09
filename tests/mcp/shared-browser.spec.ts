@@ -198,6 +198,30 @@ test('an agent tab closes when its process is killed', async ({ server, mcpBrows
   await owner.stop();
 });
 
+test('a tab still being created when its connection drops closes once the browser opens it', async ({ mcpBrowser }, testInfo) => {
+  const owner = await startOwner(testInfo, mcpBrowser === 'chromium' ? undefined : mcpBrowser);
+  const script = testInfo.outputPath('creating.cjs');
+  // The requests leave the socket before the next timer; the owner sees the connection end while Chrome creates the tabs.
+  await fs.writeFile(script, `
+    const { chromium } = require(${JSON.stringify(playwrightCore)});
+    (async () => {
+      const browser = await chromium.connect(${JSON.stringify(owner.endpoint)});
+      const context = browser.contexts()[0];
+      for (let i = 0; i < 20; i++)
+        context.newPage().catch(() => {});
+      setTimeout(() => process.kill(process.pid, 'SIGKILL'), 0);
+    })();
+  `);
+  const child = child_process.spawn(process.execPath, [script], { stdio: 'inherit' });
+  await new Promise(resolve => child.once('exit', resolve));
+  // Chrome creates tabs in request order, so the dropped connection's tabs exist once a later one does.
+  const observer = await chromium.connect(owner.endpoint);
+  await (await observer.contexts()[0].newPage()).close();
+  await observer.close();
+  await expect.poll(() => openUrls(owner.endpoint)).toEqual(['about:blank']);
+  await owner.stop();
+});
+
 test('the owner drops a silent connection and keeps a busy one', async ({ server, mcpBrowser }, testInfo) => {
   server.setContent('/silent', '<title>silent</title>', 'text/html');
   server.setContent('/busy', '<title>busy</title>', 'text/html');
