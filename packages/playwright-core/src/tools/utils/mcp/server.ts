@@ -168,14 +168,27 @@ const startHeartbeat = (server: ServerType) => {
   if (timeout <= 0)
     return;
 
+  let closed = false;
+  let pingTimeoutId: NodeJS.Timeout | undefined;
+  let nextBeatId: NodeJS.Timeout | undefined;
+  addServerListener(server, 'close', () => {
+    closed = true;
+    clearTimeout(pingTimeoutId);
+    clearTimeout(nextBeatId);
+  });
+
   const beat = () => {
     Promise.race([
       server.ping(),
-      new Promise((_, reject) => setTimeout(() => reject(new Error('ping timeout')), timeout)),
-    ]).then(() => {
-      setTimeout(beat, 3000);
+      new Promise((_, reject) => {
+        pingTimeoutId = setTimeout(() => reject(new Error('ping timeout')), timeout);
+      }),
+    ]).finally(() => clearTimeout(pingTimeoutId)).then(() => {
+      if (!closed)
+        nextBeatId = setTimeout(beat, 3000);
     }).catch(() => {
-      void server.close();
+      if (!closed)
+        void server.close();
     });
   };
 

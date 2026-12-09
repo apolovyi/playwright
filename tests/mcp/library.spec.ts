@@ -104,3 +104,53 @@ test('embedded connection lets Node exit naturally when the client advertises ro
   // The wait for the client's roots must not leave its five-second fallback timer armed.
   expect(Date.now() - closedAt!).toBeLessThan(2000);
 });
+
+test('embedded HTTP server clears its heartbeat timers when a session closes', async ({}, testInfo) => {
+  const file = testInfo.outputPath('main.cjs');
+  await fs.writeFile(file, `
+    const { tools } = require('playwright-core/lib/coreBundle');
+    const { z } = require('playwright-core/lib/utilsBundle');
+    const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+    const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+    const { PingRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+    const factory = {
+      name: 'heartbeat',
+      nameInConfig: 'heartbeat',
+      version: '0.0.0',
+      toolSchemas: [{ name: 'noop', title: 'noop', description: 'noop', inputSchema: z.object({}), type: 'readOnly' }],
+      create: async () => ({
+        callTool: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+        once() {},
+        dispose: async () => {},
+      }),
+    };
+    const timers = () => process.getActiveResourcesInfo().filter(resource => resource === 'Timeout').length;
+    (async () => {
+      const logged = [];
+      console.error = (...args) => logged.push(args.join(' '));
+      await tools.start(factory, { host: '127.0.0.1', port: 0 });
+      const url = logged.join('\\n').match(/Listening on (\\S+)/)[1];
+      const transport = new StreamableHTTPClientTransport(new URL('/mcp', url));
+      const client = new Client({ name: 'test', version: '1.0.0' });
+      let pings = 0;
+      client.setRequestHandler(PingRequestSchema, () => {
+        pings++;
+        return {};
+      });
+      await client.connect(transport);
+      await client.callTool({ name: 'noop', arguments: {} });
+      while (pings === 0)
+        await new Promise(f => setTimeout(f, 50));
+      await transport.terminateSession();
+      await client.close();
+      const deadline = Date.now() + 2000;
+      while (timers() && Date.now() < deadline)
+        await new Promise(f => setTimeout(f, 50));
+      process.stdout.write('TIMERS ' + timers() + '\\n');
+      process.exit(0);
+    })();
+  `);
+  const output = child_process.execFileSync('node', [file], { encoding: 'utf-8', env: { ...process.env, PLAYWRIGHT_MCP_PING_TIMEOUT_MS: '30000' } });
+  // An answered ping must not leave its timeout armed, and a closed session must not schedule the next beat.
+  expect(output).toContain('TIMERS 0');
+});
