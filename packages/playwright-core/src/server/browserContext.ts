@@ -574,9 +574,11 @@ export abstract class BrowserContext<EM extends EventMap = EventMap> extends Sdk
 
   async newPage(progress: Progress, forStorageState?: boolean): Promise<Page> {
     let page: Page | undefined;
+    let creating: Promise<Page> | undefined;
     try {
       this._creatingStorageStatePage = !!forStorageState;
-      page = await progress.race(this.doCreateNewPage());
+      creating = this.doCreateNewPage();
+      page = await progress.race(creating);
       const pageOrError = await progress.race(page.waitForInitializedOrError());
       if (pageOrError instanceof Page) {
         if (pageOrError.isClosed())
@@ -585,6 +587,9 @@ export abstract class BrowserContext<EM extends EventMap = EventMap> extends Sdk
       }
       throw pageOrError;
     } catch (error) {
+      // The browser still opens a page the caller stopped waiting for.
+      if (!page)
+        creating?.then(created => created.close(nullProgress, { reason: 'Failed to create page' })).catch(() => {});
       await page?.close(progress, { reason: 'Failed to create page' }).catch(() => {});
       throw error;
     } finally {
